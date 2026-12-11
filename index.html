@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mapillary GPX Downloader</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --bg:#f6f7f5; --panel:#fff; --ink:#1d2421; --muted:#5d6a64; --line:#d9dfdb; --accent:#05843f; --accent-ink:#fff; --warn:#9a5b00; --err:#b3261e; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); display: flex; }
+  #side { width: 400px; max-width: 100%; height: 100%; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  #map { flex: 1; height: 100%; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { color: var(--muted); margin: 2px 0 0; }
+  label { display: block; font-weight: 600; margin: 0 0 4px; }
+  input[type=text], input[type=password], input[type=date], input[type=number], textarea { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: #fff; color: inherit; }
+  textarea { min-height: 84px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; min-width: 0; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; background: none; border: 0; padding: 9px 4px; font: inherit; color: var(--muted); border-bottom: 2px solid transparent; cursor: pointer; }
+  .tabs button[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .pane { display: none; padding-top: 12px; }
+  .pane.on { display: block; }
+  button.btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; padding: 9px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 4px 0 0; }
+  #status { font-size: 13px; white-space: pre-wrap; min-height: 18px; }
+  #status.err { color: var(--err); }
+  #status.warn { color: var(--warn); }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .filters .full { grid-column: 1 / -1; }
+  .chk { display: flex; gap: 6px; align-items: center; font-weight: 400; }
+  #list { border: 1px solid var(--line); border-radius: 6px; max-height: 260px; overflow-y: auto; }
+  #list .item { display: flex; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: pointer; align-items: flex-start; }
+  #list .item:last-child { border-bottom: 0; }
+  #list .item:hover, #list .item.hl { background: #eef6f1; }
+  #list .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: none; }
+  #list .meta { color: var(--muted); font-size: 12px; }
+  .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  @media (max-width: 800px) { body { flex-direction: column-reverse; } #side { width: 100%; height: 60%; } #map { height: 40%; flex: none; } }
+</style>
+</head>
+<body>
+<div id="side">
+  <div>
+    <h1>Mapillary GPX Downloader</h1>
+    <p class="sub">Unduh jejak GPS dari Mapillary: per pengguna, per capture, atau per area.</p>
+  </div>
+
+  <div>
+    <label for="token">Token Mapillary (client token)</label>
+    <input type="password" id="token" placeholder="MLY|..." autocomplete="off">
+    <p class="hint">Token hanya disimpan di memori halaman ini dan dikirim langsung ke graph.mapillary.com. Buat di mapillary.com/dashboard/developers.</p>
+  </div>
+
+  <div>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-pane="p-user">Username</button>
+      <button role="tab" aria-selected="false" data-pane="p-id">ID / link capture</button>
+      <button role="tab" aria-selected="false" data-pane="p-area">Area</button>
+    </div>
+
+    <div class="pane on" id="p-user">
+      <label for="username">Username Mapillary</label>
+      <input type="text" id="username" placeholder="mis. Sigitsetiono atau link profil">
+      <p class="hint">Memakai pencarian API. Data yang baru diunggah bisa belum muncul (belum terindeks). Kalau kosong, coba tab ID / link capture.</p>
+    </div>
+
+    <div class="pane" id="p-id">
+      <label for="ids">Link atau ID foto, atau ID urutan</label>
+      <textarea id="ids" placeholder="https://www.mapillary.com/app/?pKey=3826746440798962&#10;3826746440798962&#10;(satu per baris, boleh campur)"></textarea>
+      <p class="hint">Satu link atau ID foto dari tiap capture sudah cukup. Aplikasi mencari urutannya lalu mengambil semua foto di urutan itu. Tidak memakai pencarian, jadi cocok untuk data yang baru diunggah.</p>
+    </div>
+
+    <div class="pane" id="p-area">
+      <div class="row">
+        <div><label for="minLon">Barat (lon min)</label><input type="number" step="any" id="minLon"></div>
+        <div><label for="minLat">Selatan (lat min)</label><input type="number" step="any" id="minLat"></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div><label for="maxLon">Timur (lon maks)</label><input type="number" step="any" id="maxLon"></div>
+        <div><label for="maxLat">Utara (lat maks)</label><input type="number" step="any" id="maxLat"></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn ghost" id="useView" type="button">Pakai tampilan peta</button>
+      </div>
+      <div style="margin-top:8px">
+        <label for="areaUser">Hanya milik username (opsional)</label>
+        <input type="text" id="areaUser" placeholder="kosongkan untuk semua pengguna">
+      </div>
+      <p class="hint">Atau tahan Shift lalu seret di peta untuk menggambar kotak. Area besar dipindai per kotak kecil (maks. 400 kotak).</p>
+    </div>
+  </div>
+
+  <details>
+    <summary>Filter</summary>
+    <div class="filters" style="margin-top:8px">
+      <div><label for="dFrom">Dari tanggal</label><input type="date" id="dFrom"></div>
+      <div><label for="dTo">Sampai tanggal</label><input type="date" id="dTo"></div>
+      <label class="chk full"><input type="checkbox" id="noPano"> Buang foto panorama</label>
+      <div class="full"><label for="minPts">Minimal jumlah foto per rekaman</label><input type="number" id="minPts" min="1" value="2"></div>
+    </div>
+  </details>
+
+  <div class="row">
+    <button class="btn" id="go" type="button">Ambil data</button>
+    <button class="btn ghost" id="stop" type="button" disabled>Batal</button>
+  </div>
+  <div id="status" role="status"></div>
+
+  <div id="resultBox" hidden>
+    <div class="row" style="align-items:center; margin-bottom:6px">
+      <strong id="sum"></strong>
+      <button class="btn ghost" id="selAll" type="button" style="flex:none">Pilih semua</button>
+      <button class="btn ghost" id="selNone" type="button" style="flex:none">Kosongkan</button>
+    </div>
+    <div id="list"></div>
+    <div class="exports" style="margin-top:10px">
+      <button class="btn" data-exp="gpx" type="button">GPX gabungan</button>
+      <button class="btn" data-exp="zip" type="button">ZIP: GPX per rekaman</button>
+      <button class="btn ghost" data-exp="geojson" type="button">GeoJSON</button>
+      <button class="btn ghost" data-exp="csv" type="button">CSV titik</button>
+    </div>
+  </div>
+</div>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+"use strict";
+const API = "https://graph.mapillary.com/";
+const FIELDS = "id,sequence,captured_at,geometry,altitude,compass_angle,is_pano,creator";
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const COLORS = ["#d62728","#1f77b4","#2ca02c","#ff7f0e","#9467bd","#8c564b","#e377c2","#17becf","#bcbd22","#393b79"];
+
+/* ---------- state ---------- */
+let rows = [];          // semua titik hasil ambil data
+let seqs = [];          // rekaman hasil filter
+let selected = new Set();
+let abortFlag = false;
+let map, layers = new Map(), bboxRect = null;
+
+/* ---------- util ---------- */
+function setStatus(msg, kind) { const s = $("status"); s.textContent = msg; s.className = kind || ""; }
+function haversine(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * rad, dLon = (b[0] - a[0]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function esc(s) { return String(s).replace(/[<>&"']/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" }[c])); }
+function iso(ms) { return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"); }
+function fmtLocal(ms) { return new Date(ms).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" }); }
+
+async function pool(items, n, fn) {
+  let i = 0, done = 0;
+  const workers = Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length && !abortFlag) { const k = i++; await fn(items[k], k); done++; }
+  });
+  await Promise.all(workers);
+}
+
+/* ---------- API ---------- */
+async function api(url) {
+  const token = $("token").value.trim();
+  if (!token) throw new Error("Isi token Mapillary dulu.");
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (abortFlag) throw new Error("Dibatalkan.");
+    let r;
+    try {
+      r = await fetch(url, { headers: { Authorization: "OAuth " + token } });
+    } catch (e1) {
+      try { // cadangan bila header Authorization ditolak browser (CORS)
+        r = await fetch(url + (url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(token));
+      } catch (e2) {
+        throw new Error("Tidak bisa terhubung ke graph.mapillary.com (jaringan atau CORS): " + e2.message);
+      }
+    }
+    if (r.status === 401 || r.status === 403) throw new Error("Token ditolak (" + r.status + "). Cek token Anda.");
+    if (r.status === 429 || r.status >= 500) { await sleep(1500 * (attempt + 1)); continue; }
+    if (!r.ok) {
+      let body = ""; try { body = (await r.text()).slice(0, 200); } catch (_) {}
+      const err = new Error("Error " + r.status + ": " + body); err.status = r.status; throw err;
+    }
+    return r.json();
+  }
+  throw new Error("Server Mapillary tidak merespons setelah beberapa percobaan.");
+}
+
+function norm(r) {
+  const c = r.geometry && r.geometry.coordinates;
+  if (!c) return null;
+  const cr = r.creator || {};
+  return { id: String(r.id), seq: r.sequence || "tanpa-urutan", t: Number(r.captured_at) || 0, lon: c[0], lat: c[1],
+           alt: r.altitude, ang: r.compass_angle, pano: !!r.is_pano, user: cr.username || (cr.id ? String(cr.id) : "") };
+}
+
+/* ---------- mode: username ---------- */
+function cleanUsername(s) {
+  s = s.trim();
+  const m = s.match(/\/user\/([^/?#]+)/i);
+  return decodeURIComponent(m ? m[1] : s);
+}
+async function modeUser() {
+  const raw = cleanUsername($("username").value);
+  if (!raw) throw new Error("Isi username dulu.");
+  const variants = [...new Set([raw, raw.toLowerCase(), raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()])];
+  for (const name of variants) {
+    setStatus("Mencari foto milik '" + name + "' ...");
+    const out = [];
+    let url = API + "images?" + new URLSearchParams({ creator_username: name, fields: FIELDS, limit: 2000 });
+    let page = 0;
+    while (url) {
+      const d = await api(url);
+      (d.data || []).forEach(r => { const n = norm(r); if (n) out.push(n); });
+      page++; setStatus("Halaman " + page + ": " + out.length + " foto untuk '" + name + "' ...");
+      url = d.paging && d.paging.next;
+    }
+    if (out.length) return out;
+  }
+  setStatus("Tidak ada foto untuk '" + raw + "' lewat pencarian API. Kemungkinan datanya belum terindeks. " +
+            "Coba tab 'ID / link capture' dengan link foto dari profil pengguna.", "warn");
+  return [];
+}
+
+/* ---------- mode: ID / link ---------- */
+function parseIds(txt) {
+  const imgs = new Set(), sq = new Set();
+  txt.split(/[\s,;]+/).filter(Boolean).forEach(tok => {
+    let m = tok.match(/pKey=(\d+)/i); if (m) { imgs.add(m[1]); return; }
+    m = tok.match(/[?&](?:sequence_id|sequence|sKey)=([\w-]+)/i); if (m) { sq.add(m[1]); return; }
+    if (/^\d{6,}$/.test(tok)) imgs.add(tok);
+    else if (/^[\w-]{18,}$/.test(tok)) sq.add(tok);
+  });
+  return { imgs: [...imgs], seqs: [...sq] };
+}
+async function modeIds() {
+  const { imgs, seqs: sq } = parseIds($("ids").value);
+  if (!imgs.length && !sq.length) throw new Error("Tempel minimal satu link/ID foto atau ID urutan.");
+  const seqSet = new Set(sq);
+  for (const id of imgs) {
+    setStatus("Mencari urutan untuk foto " + id + " ...");
+    let d;
+    try { d = await api(API + id + "?fields=id,sequence"); }
+    catch (e) { if (e.status === 400 || e.status === 404) { setStatus("Foto " + id + " tidak ditemukan lewat API (" + e.message + ").", "warn"); continue; } throw e; }
+    if (d.sequence) seqSet.add(d.sequence);
+  }
+  const ids = [];
+  let k = 0;
+  for (const sid of seqSet) {
+    k++; setStatus("Mengambil daftar foto urutan " + k + "/" + seqSet.size + " ...");
+    const d = await api(API + "image_ids?" + new URLSearchParams({ sequence_id: sid }));
+    (d.data || []).forEach(x => ids.push(x.id));
+  }
+  const out = [];
+  await pool(ids, 8, async id => {
+    const d = await api(API + id + "?fields=" + FIELDS);
+    const n = norm(d); if (n) out.push(n);
+    if (out.length % 25 === 0 || out.length === ids.length) setStatus("Mengambil detail foto " + out.length + "/" + ids.length + " ...");
+  });
+  return out;
+}
+
+/* ---------- mode: area ---------- */
+function readBbox() {
+  const v = ["minLon", "minLat", "maxLon", "maxLat"].map(i => parseFloat($(i).value));
+  if (v.some(isNaN)) throw new Error("Isi keempat batas area, atau gambar kotak di peta (Shift + seret).");
+  if (v[0] >= v[2] || v[1] >= v[3]) throw new Error("Batas area terbalik: barat harus < timur dan selatan < utara.");
+  return v;
+}
+async function modeArea() {
+  const [x0, y0, x1, y1] = readBbox();
+  const step = 0.01, nx = Math.ceil((x1 - x0) / step - 1e-9), ny = Math.ceil((y1 - y0) / step - 1e-9);
+  if (nx * ny > 400) throw new Error("Area terlalu besar (" + nx * ny + " kotak, maks. 400). Perkecil areanya.");
+  const only = $("areaUser").value.trim().toLowerCase();
+  const tiles = [];
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++)
+    tiles.push([x0 + i * step, y0 + j * step, Math.min(x0 + (i + 1) * step, x1), Math.min(y0 + (j + 1) * step, y1)]);
+  const seen = new Map();
+  let total = 0, doneTiles = 0, capped = 0;
+  async function scan(b, depth) {
+    const q = new URLSearchParams({ bbox: b.map(v => v.toFixed(6)).join(","), fields: FIELDS, limit: 5000 });
+    const d = await api(API + "images?" + q);
+    const data = d.data || [];
+    if (data.length >= 5000 && depth < 2) { // kotak penuh: bagi empat
+      const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+      for (const s of [[b[0], b[1], mx, my], [mx, b[1], b[2], my], [b[0], my, mx, b[3]], [mx, my, b[2], b[3]]]) await scan(s, depth + 1);
+      return;
+    }
+    if (data.length >= 5000) capped++;
+    total += data.length;
+    data.forEach(r => { const n = norm(r); if (n && !seen.has(n.id)) seen.set(n.id, n); });
+  }
+  await pool(tiles, 4, async b => {
+    await scan(b, 0); doneTiles++;
+    setStatus("Kotak " + doneTiles + "/" + tiles.length + ": " + total + " foto di area.");
+  });
+  let out = [...seen.values()];
+  if (only) out = out.filter(r => r.user.toLowerCase() === only);
+  if (capped) setStatus("Peringatan: " + capped + " kotak tetap penuh (5000 foto), hasil bisa tidak lengkap. Perkecil areanya.", "warn");
+  else if (!out.length) setStatus("Tidak ada foto" + (only ? " milik '" + only + "'" : "") + " di area ini lewat pencarian API. Kalau datanya baru diunggah, coba tab 'ID / link capture'.", "warn");
+  return out;
+}
+
+/* ---------- rekaman, filter ---------- */
+function buildSeqs() {
+  const from = $("dFrom").value ? Date.parse($("dFrom").value + "T00:00:00Z") : null;
+  const to = $("dTo").value ? Date.parse($("dTo").value + "T23:59:59Z") : null;
+  const noPano = $("noPano").checked, minPts = Math.max(1, parseInt($("minPts").value, 10) || 1);
+  const g = new Map();
+  rows.forEach(r => {
+    if (noPano && r.pano) return;
+    if (from !== null && r.t < from) return;
+    if (to !== null && r.t > to) return;
+    if (!g.has(r.seq)) g.set(r.seq, []);
+    g.get(r.seq).push(r);
+  });
+  seqs = [];
+  g.forEach((pts, id) => {
+    if (pts.length < minPts) return;
+    pts.sort((a, b) => a.t - b.t);
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += haversine([pts[i - 1].lon, pts[i - 1].lat], [pts[i].lon, pts[i].lat]);
+    seqs.push({ id, pts, len, start: pts[0].t, end: pts[pts.length - 1].t, user: pts[0].user });
+  });
+  seqs.sort((a, b) => a.start - b.start);
+  selected = new Set(seqs.map(s => s.id));
+}
+
+/* ---------- tampilan hasil ---------- */
+function render() {
+  layers.forEach(l => map.removeLayer(l)); layers.clear();
+  const box = $("resultBox"), list = $("list");
+  box.hidden = !seqs.length;
+  list.innerHTML = "";
+  if (!seqs.length) return;
+  const nPts = seqs.reduce((a, s) => a + s.pts.length, 0), km = seqs.reduce((a, s) => a + s.len, 0) / 1000;
+  $("sum").textContent = seqs.length + " rekaman, " + nPts + " foto, " + km.toFixed(1) + " km";
+  const all = [];
+  seqs.forEach((s, i) => {
+    const color = COLORS[i % COLORS.length];
+    const ll = s.pts.map(p => [p.lat, p.lon]); all.push(...ll);
+    const line = ll.length > 1 ? L.polyline(ll, { color, weight: 3, opacity: .9 }) : L.circleMarker(ll[0], { color, radius: 5 });
+    line.addTo(map); layers.set(s.id, line);
+    const div = document.createElement("div"); div.className = "item"; div.dataset.id = s.id;
+    div.innerHTML = '<input type="checkbox" ' + (selected.has(s.id) ? "checked" : "") + '><span class="dot" style="background:' + color + '"></span>' +
+      '<div><div>' + esc(fmtLocal(s.start)) + '</div><div class="meta">' + s.pts.length + " foto, " + (s.len / 1000).toFixed(2) + " km" +
+      (s.user ? ", " + esc(s.user) : "") + ", " + esc(s.id.slice(0, 8)) + "…</div></div>";
+    list.appendChild(div);
+  });
+  map.fitBounds(L.latLngBounds(all).pad(0.1));
+}
+function applySelectionStyle() {
+  seqs.forEach(s => { const l = layers.get(s.id); if (l && l.setStyle) l.setStyle({ opacity: selected.has(s.id) ? .9 : .15 }); });
+}
+
+/* ---------- ekspor ---------- */
+function chosen() { return seqs.filter(s => selected.has(s.id)); }
+function gpxTrk(s) {
+  return "  <trk>\n    <name>" + esc(s.id) + "</name>\n    <desc>" + esc((s.user ? s.user + ", " : "") + s.pts.length + " foto") + "</desc>\n    <trkseg>\n" +
+    s.pts.map(p => '      <trkpt lat="' + p.lat + '" lon="' + p.lon + '">' + (p.alt != null ? "<ele>" + p.alt + "</ele>" : "") + "<time>" + iso(p.t) + "</time></trkpt>").join("\n") +
+    "\n    </trkseg>\n  </trk>\n";
+}
+function gpxDoc(list) {
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Mapillary GPX Downloader" xmlns="http://www.topografix.com/GPX/1/1">\n' + list.map(gpxTrk).join("") + "</gpx>\n";
+}
+function geojsonDoc(list) {
+  return JSON.stringify({ type: "FeatureCollection", features: list.map(s => ({
+    type: "Feature",
+    properties: { sequence: s.id, user: s.user, foto: s.pts.length, panjang_m: Math.round(s.len), mulai: iso(s.start), selesai: iso(s.end) },
+    geometry: s.pts.length > 1 ? { type: "LineString", coordinates: s.pts.map(p => [p.lon, p.lat]) } : { type: "Point", coordinates: [s.pts[0].lon, s.pts[0].lat] }
+  })) });
+}
+function csvDoc(list) {
+  const h = "sequence,image_id,captured_at,lon,lat,altitude,compass_angle,is_pano,user";
+  return h + "\n" + list.flatMap(s => s.pts.map(p => [s.id, p.id, iso(p.t), p.lon, p.lat, p.alt ?? "", p.ang ?? "", p.pano, p.user].join(","))).join("\n") + "\n";
+}
+function download(name, data, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+/* ZIP tanpa kompresi (store) */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  let offset = 0;
+  const d = new Date(), dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  files.forEach(f => {
+    const name = enc.encode(f.name), data = enc.encode(f.content), crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + data.length;
+  });
+  const csize = central.reduce((a, b) => a + b.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, csize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+function exportAs(kind) {
+  const list = chosen();
+  if (!list.length) { setStatus("Pilih minimal satu rekaman.", "warn"); return; }
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (kind === "gpx") download("mapillary_" + stamp + ".gpx", gpxDoc(list), "application/gpx+xml");
+  else if (kind === "geojson") download("mapillary_" + stamp + ".geojson", geojsonDoc(list), "application/geo+json");
+  else if (kind === "csv") download("mapillary_titik_" + stamp + ".csv", csvDoc(list), "text/csv");
+  else if (kind === "zip") {
+    const files = list.map(s => ({ name: iso(s.start).replace(/[:]/g, "-") + "_" + s.id.slice(0, 8) + ".gpx", content: gpxDoc([s]) }));
+    download("mapillary_gpx_" + stamp + ".zip", makeZip(files), "application/zip");
+  }
+  setStatus("Diunduh: " + list.length + " rekaman (" + kind.toUpperCase() + ").");
+}
+
+/* ---------- peta ---------- */
+function drawBbox(b) {
+  if (bboxRect) map.removeLayer(bboxRect);
+  bboxRect = L.rectangle([[b[1], b[0]], [b[3], b[2]]], { color: "#05843f", weight: 2, fill: false, dashArray: "6 4" }).addTo(map);
+}
+function setBbox(b) {
+  const r = v => +v.toFixed(6);
+  $("minLon").value = r(b[0]); $("minLat").value = r(b[1]); $("maxLon").value = r(b[2]); $("maxLat").value = r(b[3]);
+  drawBbox(b);
+}
+function initMap() {
+  map = L.map("map").setView([-7.63, 110.15], 12);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  let start = null, temp = null;
+  map.on("mousedown", e => {
+    if (!e.originalEvent.shiftKey) return;
+    start = e.latlng; map.dragging.disable();
+  });
+  map.on("mousemove", e => {
+    if (!start) return;
+    if (temp) map.removeLayer(temp);
+    temp = L.rectangle([start, e.latlng], { color: "#05843f", weight: 1, dashArray: "4 3" }).addTo(map);
+  });
+  map.on("mouseup", e => {
+    if (!start) return;
+    const a = start, b = e.latlng; start = null; map.dragging.enable();
+    if (temp) { map.removeLayer(temp); temp = null; }
+    if (Math.abs(a.lat - b.lat) < 1e-5 || Math.abs(a.lng - b.lng) < 1e-5) return;
+    setBbox([Math.min(a.lng, b.lng), Math.min(a.lat, b.lat), Math.max(a.lng, b.lng), Math.max(a.lat, b.lat)]);
+    document.querySelector('[data-pane=p-area]').click();
+  });
+}
+
+/* ---------- event ---------- */
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === b.dataset.pane));
+}));
+$("useView").addEventListener("click", () => { const b = map.getBounds(); setBbox([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]); });
+$("list").addEventListener("click", e => {
+  const item = e.target.closest(".item"); if (!item) return;
+  const id = item.dataset.id, cb = item.querySelector("input");
+  if (e.target !== cb) cb.checked = !cb.checked;
+  cb.checked ? selected.add(id) : selected.delete(id);
+  applySelectionStyle();
+  const l = layers.get(id); if (l && e.target !== cb && l.getBounds) map.fitBounds(l.getBounds().pad(0.2));
+});
+$("selAll").addEventListener("click", () => { selected = new Set(seqs.map(s => s.id)); $("list").querySelectorAll("input").forEach(c => c.checked = true); applySelectionStyle(); });
+$("selNone").addEventListener("click", () => { selected.clear(); $("list").querySelectorAll("input").forEach(c => c.checked = false); applySelectionStyle(); });
+["dFrom", "dTo", "noPano", "minPts"].forEach(id => $(id).addEventListener("change", () => { if (rows.length) { buildSeqs(); render(); } }));
+document.querySelectorAll("[data-exp]").forEach(b => b.addEventListener("click", () => exportAs(b.dataset.exp)));
+$("stop").addEventListener("click", () => { abortFlag = true; });
+$("go").addEventListener("click", async () => {
+  const active = document.querySelector(".pane.on").id;
+  abortFlag = false; $("go").disabled = true; $("stop").disabled = false; rows = []; seqs = []; render(); setStatus("Memulai ...");
+  try {
+    rows = active === "p-user" ? await modeUser() : active === "p-id" ? await modeIds() : await modeArea();
+    buildSeqs(); render();
+    if (seqs.length) setStatus("Selesai: " + rows.length + " foto dalam " + seqs.length + " rekaman.");
+    else if (rows.length) setStatus("Ada " + rows.length + " foto, tetapi semuanya tersaring oleh filter. Longgarkan filter.", "warn");
+  } catch (e) { setStatus(e.message, "err"); }
+  finally { $("go").disabled = false; $("stop").disabled = true; }
+});
+initMap();
+</script>
+</body>
+</html>
